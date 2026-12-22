@@ -38,12 +38,7 @@
         </form>
         <p class="terms">By joining, you agree to your institution’s community and privacy policies.</p>
         <footer><small>Legal name: <strong>Navi Raj</strong></small></footer>
-        <section id="support-the-dev" aria-labelledby="support-title">
-          <h3 id="support-title">Support the dev</h3>
-          <p>College Ox is free for everyone. An optional, one-time contribution in INR helps Navi Raj keep building and maintaining the app. Choose your own amount at checkout. Your access is the same either way.</p>
-          <p id="support-status">Online contributions are currently unavailable.</p>
-          <p><a id="support-checkout" hidden>Continue to Cashfree</a></p>
-        </section>
+        <p>College Ox is free to use.</p>
       </div>
     </section>
   </main>
@@ -62,6 +57,7 @@
         <span class="nav-label">You</span>
         <button data-route="profile"><i>◉</i><span>My profile</span></button>
         <button data-route="help"><i>?</i><span>Help & issues</span></button>
+        <button type="button" id="support-trigger" data-open="support-dialog"><i aria-hidden="true">♡</i><span>Support the dev</span></button>
         <button data-route="admin" class="admin-only"><i>✦</i><span>Owner console</span></button>
       </nav>
       <div class="ai-status" id="ai-status"><span class="ai-glyph">✦</span><div><b>AI tools</b><small>Checking configuration…</small></div></div>
@@ -75,6 +71,17 @@
         <button class="button create-button" id="create-button"><span>＋</span> Create</button>
       </header>
       <main id="view" class="view"></main>
+      <dialog id="support-dialog" class="dialog compact-dialog" aria-labelledby="support-title">
+        <div class="dialog-card">
+          <header>
+            <h3 id="support-title">Support the dev</h3>
+            <button type="button" class="dialog-close" data-close="support-dialog" aria-label="Close">×</button>
+          </header>
+          <p>College Ox is free for everyone. If you’d like to help Navi Raj maintain and improve it, you can make a one-time contribution of your choice in INR at checkout.</p>
+          <p id="support-status" role="status">Online contributions are currently unavailable.</p>
+          <a id="support-checkout" class="button primary" hidden>Choose an amount on Cashfree</a>
+        </div>
+      </dialog>
       <nav class="bottom-nav"><button class="active" data-route="feed"><i>⌂</i><span>Feed</span></button><button data-route="people"><i>⌕</i><span>People</span></button><button class="bottom-create" id="bottom-create">＋</button><button data-route="clubs"><i>◎</i><span>Clubs</span></button><button data-route="profile"><i>◉</i><span>You</span></button></nav>
     </section>
   </div>
@@ -94,6 +101,6 @@
 
   <dialog id="logout-dialog" class="dialog confirm-dialog"><div class="dialog-card"><button class="dialog-close" data-close="logout-dialog">×</button><div class="confirm-icon">↗</div><h3>Heading out?</h3><p>You’ll be signed out on this device. Everything you created stays right where it is.</p><div class="confirm-actions"><button class="button ghost" data-close="logout-dialog">Stay here</button><button class="button danger" id="confirm-logout">Sign out</button></div></div></dialog>
   <script src="/app.js?v=3" defer></script>
-  <script src="/support.js" defer></script>
+  <script src="/support.js?v=2" defer></script>
 </body>
 </html>

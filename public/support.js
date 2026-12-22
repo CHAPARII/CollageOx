@@ -11,8 +11,8 @@ async function showSupportCheckout() {
     checkout.hidden = false;
     document.getElementById('support-status').hidden = true;
   } catch {
-    // Keep the public unavailable message if checkout configuration cannot load.
+    // Keep the unavailable message if checkout configuration cannot load.
   }
 }
 
-showSupportCheckout();
+document.getElementById('support-trigger').addEventListener('click', showSupportCheckout);
