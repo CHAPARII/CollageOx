@@ -519,8 +519,9 @@ function supportCheckoutUrl(value) {
 
 async function api(req, res, pathname, url) {
   if (pathname === '/api/support' && req.method === 'GET') {
+    const formUrl = process.env.CASHFREE_SUPPORT_FORM_URL ?? 'https://payments.cashfree.com/forms/collegeox-support';
     res.setHeader('Cache-Control', 'no-store');
-    return send(res, 200, { checkoutUrl: supportCheckoutUrl(process.env.CASHFREE_SUPPORT_FORM_URL) });
+    return send(res, 200, { checkoutUrl: supportCheckoutUrl(formUrl) });
   }
   const method = req.method;
   const user = await currentUser(req);
