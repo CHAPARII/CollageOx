@@ -506,7 +506,22 @@ async function moderatePost(text, user) {
   }
 }
 
+function supportCheckoutUrl(value) {
+  try {
+    const url = new URL(value);
+    const allowedHost = url.hostname === 'cashfree.com' || url.hostname.endsWith('.cashfree.com') || url.hostname === 'cfpe.me';
+    if (url.protocol === 'https:' && allowedHost && !url.username && !url.password && !url.port) return url.href;
+  } catch {
+    // Missing or invalid configuration keeps checkout unavailable.
+  }
+  return null;
+}
+
 async function api(req, res, pathname, url) {
+  if (pathname === '/api/support' && req.method === 'GET') {
+    res.setHeader('Cache-Control', 'no-store');
+    return send(res, 200, { checkoutUrl: supportCheckoutUrl(process.env.CASHFREE_SUPPORT_FORM_URL) });
+  }
   const method = req.method;
   const user = await currentUser(req);
   if (method !== 'GET' && !originAllowed(req)) return send(res, 403, { error: 'Origin rejected' });
