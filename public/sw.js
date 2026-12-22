@@ -1,10 +1,10 @@
-const CACHE = 'collegeox-v3-typography-v1';
+const CACHE = 'collegeox-v3-typography-v1-security';
 const SHELL = [
   '/',
   '/styles.css?v=3&build=pr8',
-  '/app.js?v=3&build=pr8',
+  '/app.js?v=3&build=pr8&security=1',
   '/enhancements.css?v=1',
-  '/enhancements.js?v=1',
+  '/enhancements.js?v=1&security=1',
   '/pr8.css?v=1',
   '/pr8.js?v=1',
   '/pr8-fixes.js?v=1',

@@ -1,10 +1,11 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { createDatabase } = require('./db');
+const { sessionToken, originAllowed, readBody, createRateLimiter } = require('./request-security');
 
 const db = createDatabase();
 const originalCreateServer = http.createServer.bind(http);
-const rateBuckets = new Map();
+const rate = createRateLimiter();
 
 const now = () => new Date().toISOString();
 const id = prefix => `${prefix}_${crypto.randomBytes(9).toString('base64url')}`;
@@ -15,15 +16,8 @@ const pageLimit = (value, fallback = 20, max = 50) => {
   return Number.isFinite(parsed) ? Math.min(max, Math.max(1, Math.floor(parsed))) : fallback;
 };
 
-function cookieMap(req) {
-  return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(value => {
-    const parts = value.trim().split('=');
-    return [decodeURIComponent(parts.shift()), decodeURIComponent(parts.join('='))];
-  }));
-}
-
 async function currentUser(req) {
-  const token = cookieMap(req).collegeox_session;
+  const token = sessionToken(req);
   if (!token) return null;
   return await db.get(
     `SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
@@ -52,38 +46,6 @@ function secureHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-}
-
-function originAllowed(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try { return new URL(origin).host === req.headers.host; }
-  catch { return false; }
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let raw = '';
-    req.on('data', chunk => {
-      raw += chunk;
-      if (raw.length > 900000) reject(Object.assign(new Error('Request too large'), { status: 413 }));
-    });
-    req.on('end', () => {
-      try { resolve(raw ? JSON.parse(raw) : {}); }
-      catch { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
-    });
-    req.on('error', reject);
-  });
-}
-
-function rate(req, bucket, max, windowMs = 60000) {
-  const key = `${bucket}:${req.socket.remoteAddress || 'local'}`;
-  const time = Date.now();
-  let item = rateBuckets.get(key);
-  if (!item || item.reset < time) item = { count: 0, reset: time + windowMs };
-  item.count++;
-  rateBuckets.set(key, item);
-  return item.count <= max;
 }
 
 function encodeCursor(row) {
@@ -726,6 +688,10 @@ async function handleEnhanced(req, res) {
   }
 
   if (pathname === '/api/account' && method === 'DELETE') {
+    if (!rate(req, `delete-account:${user.id}`, 6, 300000)) {
+      send(res, 429, { error: 'Too many account deletion attempts. Try again in five minutes.' });
+      return true;
+    }
     const input = await readBody(req);
     if (!verifyPassword(String(input.password || ''), user.password_hash)) {
       send(res, 401, { error: 'Password is incorrect.' });
@@ -738,12 +704,12 @@ async function handleEnhanced(req, res) {
     if (user.role === 'owner') {
       const owners = await db.get("SELECT COUNT(*) n FROM users WHERE role='owner'");
       if (Number(owners.n) <= 1) {
-        send(res, 409, { error: 'The last owner cannot delete their account. Promote another owner first.' });
+        send(res, 409, { error: 'The last owner cannot delete their account.' });
         return true;
       }
     }
     await db.run('DELETE FROM users WHERE id=?', [user.id]);
-    res.setHeader('Set-Cookie', 'collegeox_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
+    res.setHeader('Set-Cookie', `collegeox_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
     send(res, 200, { ok: true });
     return true;
   }

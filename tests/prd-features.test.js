@@ -181,6 +181,15 @@ test('announcement audiences are enforced by the server',async()=>{
   assert.equal(response.r.status,200);
 
   response=await request('/api/announcements',{headers:{cookie:student.cookie}});
+  assert.equal(response.r.status,401);
+  response=await request('/api/auth/login',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({login:student.username,password:'long-secure-password'})
+  });
+  assert.equal(response.r.status,200);
+  const updatedCookie=response.r.headers.get('set-cookie').split(';')[0];
+  response=await request('/api/announcements',{headers:{cookie:updatedCookie}});
   assert.equal(response.data.announcements.some(item=>item.title==='Faculty only'),true);
 });
 
@@ -195,6 +204,18 @@ test('last owner protection and role management work',async()=>{
   assert.equal(response.r.status,409);
 
   const candidate=await register('manager');
+  response=await request(`/api/admin/users/${candidate.user.id}/role`,{
+    method:'PATCH',
+    headers:jsonHeaders(candidate.cookie),
+    body:JSON.stringify({role:'management'})
+  });
+  assert.equal(response.r.status,403);
+  response=await request(`/api/admin/users/${candidate.user.id}/role`,{
+    method:'PATCH',
+    headers:jsonHeaders(ownerCookie),
+    body:JSON.stringify({role:'owner'})
+  });
+  assert.equal(response.r.status,403);
   response=await request(`/api/admin/users/${candidate.user.id}/role`,{
     method:'PATCH',
     headers:jsonHeaders(ownerCookie),

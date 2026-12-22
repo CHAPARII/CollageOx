@@ -13,6 +13,26 @@ async function owner(){const {r}=await request('/api/auth/login',{method:'POST',
 async function register(username='student.one'){const {r,data}=await request('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Student One',username,email:`${username.replace('.','')}@college.edu`,password:'long-secure-password'})});assert.equal(r.status,201);return {cookie:r.headers.get('set-cookie').split(';')[0],user:data.user}}
 
 test('passwords use one-way verification',()=>{const hash=hashPassword('correct-horse-battery');assert.equal(hash.includes('correct-horse-battery'),false);assert.equal(verifyPassword('correct-horse-battery',hash),true);assert.equal(verifyPassword('wrong',hash),false)});
+test('public pages remain reachable while signed-in APIs reject anonymous or cross-site requests',async()=>{
+  const home=await fetch(base+'/');
+  assert.equal(home.status,200);
+  assert.equal(home.headers.get('x-frame-options'),'DENY');
+  const support=await request('/api/support',{headers:{cookie:'unrelated=%'}});
+  assert.equal(support.r.status,401);
+  assert.equal(support.r.headers.get('cache-control'),'no-store');
+  const rejected=await request('/api/auth/login',{
+    method:'POST',
+    headers:{Origin:'https://unrelated.example','Content-Type':'application/json'},
+    body:'{}'
+  });
+  assert.equal(rejected.r.status,403);
+  const invalid=await request('/api/auth/login',{
+    method:'POST',
+    headers:{Origin:base,'Content-Type':'application/json'},
+    body:'null'
+  });
+  assert.equal(invalid.r.status,400);
+});
 test('versioned migrations are recorded',async()=>{const migration=await db.get('SELECT version,name FROM schema_migrations WHERE version=?',[1]);assert.equal(migration.version,1);assert.equal(migration.name,'initial_schema')});
 test('fresh database is empty except owner identity',async()=>{const cookie=await owner();const {r,data}=await request('/api/bootstrap',{headers:{cookie}});assert.equal(r.status,200);assert.equal(data.posts.length,0);assert.equal(data.projects.length,0);assert.equal(data.clubs.length,0);assert.equal(data.events.length,0);assert.equal(data.announcements.length,0);assert.equal(data.counts.people,1);assert.equal(data.user.role,'owner')});
 test('browser shell uses cache-busted assets and refreshable service worker',async()=>{let response=await fetch(base+'/');const html=await response.text();assert.match(html,/styles\.css\?v=3/);assert.match(html,/app\.js\?v=3/);response=await fetch(base+'/sw.js');const worker=await response.text();assert.equal(response.headers.get('cache-control'),'no-cache');assert.match(worker,/collegeox-v3/)});

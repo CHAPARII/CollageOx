@@ -3,13 +3,15 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createDatabase, initializeDatabase } = require('./src/db');
+const { sessionToken, originAllowed, readBody, createRateLimiter, securityHeaders } = require('./src/request-security');
+const { disconnect } = require('./src/pr8/event-hub');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC = path.join(__dirname, 'public');
 const SESSION_MS = 1000 * 60 * 60 * 24 * 14;
-const streams = new Set();
-const rateBuckets = new Map();
+const streams = new Map();
+const rate = createRateLimiter();
 const db = createDatabase();
 
 const now = () => new Date().toISOString();
@@ -137,30 +139,8 @@ function send(res, status, payload) {
   res.end(out);
 }
 
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let raw = '';
-    req.on('data', chunk => {
-      raw += chunk;
-      if (raw.length > 900000) reject(Object.assign(new Error('Request too large'), { status: 413 }));
-    });
-    req.on('end', () => {
-      try { resolve(raw ? JSON.parse(raw) : {}); }
-      catch { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
-    });
-    req.on('error', reject);
-  });
-}
-
-function cookieMap(req) {
-  return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(value => {
-    const parts = value.trim().split('=');
-    return [decodeURIComponent(parts.shift()), decodeURIComponent(parts.join('='))];
-  }));
-}
-
 async function currentUser(req) {
-  const token = cookieMap(req).collegeox_session;
+  const token = sessionToken(req);
   if (!token) return null;
   return await db.get(
     `SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
@@ -180,36 +160,32 @@ async function startSession(res, userId) {
 }
 
 async function endSession(req, res) {
-  const token = cookieMap(req).collegeox_session;
+  const token = sessionToken(req);
   if (token) await db.run('DELETE FROM sessions WHERE token_hash=?', [tokenHash(token)]);
-  res.setHeader('Set-Cookie', 'collegeox_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
-}
-
-function originAllowed(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try { return new URL(origin).host === req.headers.host; }
-  catch { return false; }
-}
-
-function rate(req, bucket, max, windowMs = 60000) {
-  const key = `${bucket}:${req.socket.remoteAddress || 'local'}`;
-  const time = Date.now();
-  let item = rateBuckets.get(key);
-  if (!item || item.reset < time) item = { count: 0, reset: time + windowMs };
-  item.count++;
-  rateBuckets.set(key, item);
-  return item.count <= max;
+  res.setHeader('Set-Cookie', `collegeox_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
 }
 
 const requireRole = (user, roles) => user && roles.includes(user.role);
 
-function broadcast(kind, payload = {}) {
+function closeUserStreams(userId) {
+  for (const [stream, viewer] of streams) {
+    if (viewer.id === userId) stream.end();
+  }
+  disconnect(userId);
+}
+
+function broadcast(kind, payload = {}, canReceive = () => true) {
   const message = `event: ${kind}\ndata: ${JSON.stringify({ kind, ...payload })}\n\n`;
-  for (const stream of streams) {
+  for (const [stream, viewer] of streams) {
+    if (!canReceive(viewer)) continue;
     try { stream.write(message); }
     catch { streams.delete(stream); }
   }
+}
+
+function broadcastIssue(issueId, reporterId, staffOnly = false) {
+  broadcast('issue', { id: issueId }, viewer =>
+    requireRole(viewer, ['owner', 'management']) || (!staffOnly && viewer.id === reporterId));
 }
 
 function pageLimit(value, fallback = 20, max = 50) {
@@ -226,8 +202,11 @@ async function postRows(userId, options = {}) {
     cursor = null,
     limit = 20
   } = options;
-  const where = [];
-  const params = [userId, userId, userId];
+  const where = [
+    "(u.profile_visibility<>'private' OR u.id=?)",
+    'NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id=? AND b.blocked_id=p.author_id) OR (b.blocker_id=p.author_id AND b.blocked_id=?))'
+  ];
+  const params = [userId, userId, userId, userId, userId, userId];
 
   if (scope === 'following') {
     where.push('EXISTS(SELECT 1 FROM follows ff WHERE ff.follower_id=? AND ff.following_id=p.author_id)');
@@ -518,15 +497,15 @@ function supportCheckoutUrl(value) {
 }
 
 async function api(req, res, pathname, url) {
+  if (!originAllowed(req)) return send(res, 403, { error: 'Origin rejected' });
+  const method = req.method;
+  const user = await currentUser(req);
   if (pathname === '/api/support' && req.method === 'GET') {
+    if (!user) return send(res, 401, { error: 'Sign in required.' });
     const formUrl = process.env.CASHFREE_SUPPORT_FORM_URL ?? 'https://payments.cashfree.com/forms/collegeox-support';
     res.setHeader('Cache-Control', 'no-store');
     return send(res, 200, { checkoutUrl: supportCheckoutUrl(formUrl) });
   }
-  const method = req.method;
-  const user = await currentUser(req);
-  if (method !== 'GET' && !originAllowed(req)) return send(res, 403, { error: 'Origin rejected' });
-
   if (pathname === '/api/health') {
     return send(res, 200, {
       ok: true,
@@ -586,6 +565,7 @@ async function api(req, res, pathname, url) {
 
   if (pathname === '/api/auth/logout' && method === 'POST') {
     await endSession(req, res);
+    if (user) closeUserStreams(user.id);
     return send(res, 200, { ok: true });
   }
 
@@ -600,6 +580,9 @@ async function api(req, res, pathname, url) {
   if (!user) return send(res, 401, { error: 'Sign in required.' });
 
   if (pathname === '/api/auth/password' && method === 'POST') {
+    if (!rate(req, `password:${user.id}`, 6, 300000)) {
+      return send(res, 429, { error: 'Too many password change attempts. Try again in five minutes.' });
+    }
     const input = await readBody(req);
     const currentPassword = String(input.currentPassword || '');
     const newPassword = String(input.newPassword || '');
@@ -610,6 +593,7 @@ async function api(req, res, pathname, url) {
       await tx.run('UPDATE users SET password_hash=? WHERE id=?', [hashPassword(newPassword), user.id]);
       await tx.run('DELETE FROM sessions WHERE user_id=?', [user.id]);
     });
+    closeUserStreams(user.id);
     await startSession(res, user.id);
     return send(res, 200, { ok: true });
   }
@@ -617,15 +601,20 @@ async function api(req, res, pathname, url) {
   if (pathname === '/api/stream' && method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-store, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no'
     });
     res.write('event: ready\ndata: {"ok":true}\n\n');
-    streams.add(res);
-    const ping = setInterval(() => {
-      try { res.write(': ping\n\n'); }
-      catch { clearInterval(ping); streams.delete(res); }
+    streams.set(res, user);
+    const ping = setInterval(async () => {
+      try {
+        const viewer = await currentUser(req);
+        if (!viewer) return res.end();
+        if (res.writableEnded || res.destroyed) return;
+        streams.set(res, viewer);
+        res.write(': ping\n\n');
+      } catch { res.end(); }
     }, 25000);
     req.on('close', () => {
       clearInterval(ping);
@@ -1003,7 +992,9 @@ async function api(req, res, pathname, url) {
       if (!body) return send(res, 400, { error: 'Write a message first.' });
       const messageId = id('cmsg');
       await db.run('INSERT INTO club_messages VALUES (?,?,?,?,?)', [messageId, club.id, user.id, body, now()]);
-      broadcast('clubMessage', { clubId: club.id, messageId });
+      const members = await db.all('SELECT user_id FROM club_members WHERE club_id=?', [club.id]);
+      const memberIds = new Set(members.map(member => member.user_id));
+      broadcast('clubMessage', { clubId: club.id, messageId }, viewer => memberIds.has(viewer.id));
       return send(res, 201, { message: (await clubMessages(club.id)).find(message => message.id === messageId) });
     }
   }
@@ -1094,7 +1085,7 @@ async function api(req, res, pathname, url) {
         [id('imsg'), issueId, user.id, clean(input.description, 1200), 'public', created]
       );
     });
-    broadcast('issue', { id: issueId });
+    broadcastIssue(issueId, user.id);
     return send(res, 201, { ok: true, id: issueId });
   }
 
@@ -1105,7 +1096,7 @@ async function api(req, res, pathname, url) {
   match = pathname.match(/^\/api\/issues\/([^/]+)$/);
   if (match && method === 'PATCH') {
     if (!requireRole(user, ['owner', 'management'])) return send(res, 403, { error: 'Management access required.' });
-    const issue = await db.get('SELECT id FROM issues WHERE id=?', [match[1]]);
+    const issue = await db.get('SELECT id,reporter_id FROM issues WHERE id=?', [match[1]]);
     if (!issue) return send(res, 404, { error: 'Issue not found.' });
     const input = await readBody(req);
     const status = ['open', 'in_progress', 'resolved'].includes(input.status) ? input.status : 'open';
@@ -1113,7 +1104,7 @@ async function api(req, res, pathname, url) {
       'UPDATE issues SET status=?,admin_note=?,updated_at=? WHERE id=?',
       [status, clean(input.adminNote, 600), now(), match[1]]
     );
-    broadcast('issue', { id: match[1] });
+    broadcastIssue(issue.id, issue.reporter_id);
     return send(res, 200, { ok: true });
   }
 
@@ -1131,7 +1122,7 @@ async function api(req, res, pathname, url) {
       await tx.run('INSERT INTO issue_messages VALUES (?,?,?,?,?,?)', [id('imsg'), issue.id, user.id, body, visibility, now()]);
       await tx.run('UPDATE issues SET updated_at=? WHERE id=?', [now(), issue.id]);
     });
-    broadcast('issue', { id: issue.id });
+    broadcastIssue(issue.id, issue.reporter_id, visibility === 'private');
     return send(res, 201, { ok: true });
   }
 
@@ -1168,17 +1159,24 @@ async function api(req, res, pathname, url) {
     const role = ['student', 'faculty', 'management', 'owner'].includes(input.role) ? input.role : null;
     if (!role) return send(res, 400, { error: 'Choose a valid role.' });
     if (target.role === role) return send(res, 200, { ok: true, role });
-    if (target.role === 'owner' && role !== 'owner') {
-      const owners = await db.get("SELECT COUNT(*) n FROM users WHERE role='owner'");
-      if (Number(owners.n) <= 1) return send(res, 409, { error: 'The last owner cannot be demoted.' });
+    if (target.role === 'owner') {
+      return send(res, 409, { error: 'Owner accounts cannot be changed from the web app.' });
     }
-    await db.transaction(async tx => {
-      await tx.run('UPDATE users SET role=? WHERE id=?', [role, target.id]);
+    if (role === 'owner') {
+      return send(res, 403, { error: 'Owner accounts cannot be assigned or changed from the web app.' });
+    }
+    const changed = await db.transaction(async tx => {
+      const result = await tx.run('UPDATE users SET role=? WHERE id=? AND role=?', [role, target.id, target.role]);
+      if (!result.rowCount) return false;
+      await tx.run('DELETE FROM sessions WHERE user_id=?', [target.id]);
       await tx.run(
         'INSERT INTO role_audit VALUES (?,?,?,?,?,?)',
         [id('role'), target.id, user.id, target.role, role, now()]
       );
+      return true;
     });
+    if (!changed) return send(res, 409, { error: 'The role changed. Refresh and try again.' });
+    closeUserStreams(target.id);
     broadcast('profile', { userId: target.id });
     return send(res, 200, { ok: true, role });
   }
@@ -1205,8 +1203,10 @@ const MIME = {
 function staticFile(res, pathname) {
   const requested = pathname === '/' ? '/index.html' : pathname;
   const resolved = path.resolve(PUBLIC, `.${requested}`);
-  if (!resolved.startsWith(PUBLIC)) return send(res, 403, { error: 'Forbidden' });
-  const file = fs.existsSync(resolved) && fs.statSync(resolved).isFile() ? resolved : path.join(PUBLIC, 'index.html');
+  if (!resolved.startsWith(PUBLIC + path.sep)) return send(res, 403, { error: 'Forbidden' });
+  const realFile = fs.existsSync(resolved) ? fs.realpathSync(resolved) : null;
+  if (realFile && !realFile.startsWith(PUBLIC + path.sep)) return send(res, 403, { error: 'Forbidden' });
+  const file = realFile && fs.statSync(realFile).isFile() ? realFile : path.join(PUBLIC, 'index.html');
   const fresh = file.endsWith('index.html') || file.endsWith('sw.js');
   res.writeHead(200, {
     'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
@@ -1216,9 +1216,6 @@ function staticFile(res, pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
@@ -1232,6 +1229,12 @@ const server = http.createServer(async (req, res) => {
     if (!error.status) console.error(error);
     if (!res.headersSent) send(res, error.status || 500, { error: error.status ? error.message : 'Unexpected server error.' });
   }
+});
+
+server.prependListener('request', (req, res) => {
+  let pathname = '';
+  try { pathname = new URL(req.url, 'http://localhost').pathname; } catch {}
+  securityHeaders(res, pathname);
 });
 
 async function start() {

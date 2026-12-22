@@ -1,6 +1,19 @@
 const crypto = require('node:crypto');
 const { db, now, id, clean, readBody, requireUser, httpError } = require('./common');
 
+function trustedPushEndpoint(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname;
+    const supportedHost = host === 'fcm.googleapis.com'
+      || host.endsWith('.push.services.mozilla.com')
+      || host === 'web.push.apple.com'
+      || host.endsWith('.notify.windows.com');
+    if (url.protocol === 'https:' && supportedHost && !url.username && !url.password && !url.port) return url;
+  } catch {}
+  return null;
+}
+
 function b64url(buffer) {
   return Buffer.from(buffer).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
@@ -83,11 +96,15 @@ function encryptPayload(subscription, payload) {
 async function sendSubscription(subscription, payload) {
   const config = vapidConfig();
   if (!config.enabled) return { delivered: false, disabled: true };
+  const endpoint = trustedPushEndpoint(subscription.endpoint);
+  if (!endpoint) return { delivered: false, gone: true };
   const body = encryptPayload(subscription, payload);
-  const response = await fetch(subscription.endpoint, {
+  const response = await fetch(endpoint.href, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
     headers: {
-      Authorization: vapidAuthorization(subscription.endpoint, config),
+      Authorization: vapidAuthorization(endpoint.href, config),
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
       TTL: '86400'
@@ -127,21 +144,22 @@ function registerRoutes(registerRoute) {
   registerRoute('POST', '/api/push/subscriptions', async ({ req, res }) => {
     const user = await requireUser(req);
     const input = await readBody(req, 12000);
-    let endpoint;
-    try { endpoint = new URL(String(input.endpoint || '')); } catch { throw httpError(400, 'Invalid push endpoint.'); }
-    if (endpoint.protocol !== 'https:') throw httpError(400, 'Push endpoint must use HTTPS.');
+    const endpoint = trustedPushEndpoint(input.endpoint);
+    if (!endpoint) throw httpError(400, 'Push endpoint must belong to a supported browser service.');
     const p256dh = clean(input.keys?.p256dh, 300);
     const auth = clean(input.keys?.auth, 200);
     if (!p256dh || !auth) throw httpError(400, 'Push subscription keys are missing.');
     const existing = await db.get('SELECT id FROM push_subscriptions WHERE endpoint=?', [endpoint.toString()]);
     const subscriptionId = existing?.id || id('push');
     const timestamp = now();
-    await db.run(
+    const result = await db.run(
       `INSERT INTO push_subscriptions (id,user_id,endpoint,p256dh,auth,created_at,updated_at)
        VALUES (?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET
-       user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=excluded.updated_at`,
+       p256dh=excluded.p256dh,auth=excluded.auth,updated_at=excluded.updated_at
+       WHERE push_subscriptions.user_id=excluded.user_id`,
       [subscriptionId, user.id, endpoint.toString(), p256dh, auth, timestamp, timestamp]
     );
+    if (!result.rowCount) throw httpError(409, 'This browser subscription is already linked to another account.');
     res.json({ ok: true, id: subscriptionId }, existing ? 200 : 201);
     return true;
   });

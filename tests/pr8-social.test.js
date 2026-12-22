@@ -162,6 +162,19 @@ test('post media accepts compressed image payloads and rejects more than four im
     method: 'PUT', headers: jsonHeaders(alice.cookie), body: JSON.stringify({ images: [image, image, image, image, image] })
   });
   assert.equal(tooMany.response.status, 400);
+
+  const mediaPath = `/api/media/${attached.data.media[0].id}`;
+  assert.equal((await request(mediaPath, { headers: { Cookie: bob.cookie } })).response.status, 200);
+  await db.run("UPDATE users SET profile_visibility='private' WHERE id=?", [alice.user.id]);
+  try {
+    const privateMedia = await request(mediaPath, { headers: { Cookie: bob.cookie } });
+    assert.equal(privateMedia.response.status, 404);
+    assert.equal(privateMedia.response.headers.get('cache-control'), 'no-store');
+    const bootstrap = await request('/api/bootstrap', { headers: { Cookie: bob.cookie } });
+    assert.equal(bootstrap.data.posts.some(item => item.id === post.id), false);
+  } finally {
+    await db.run("UPDATE users SET profile_visibility='campus' WHERE id=?", [alice.user.id]);
+  }
 });
 
 test('muting a club hides that club context from the feed and can be reversed', async () => {

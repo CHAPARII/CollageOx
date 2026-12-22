@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { db } = require('../runtime-enhancements');
+const { sessionToken, originAllowed, readBody } = require('../request-security');
 
 const now = () => new Date().toISOString();
 const id = prefix => `${prefix}_${crypto.randomBytes(9).toString('base64url')}`;
@@ -15,15 +16,8 @@ function pageLimit(value, fallback = 20, max = 50) {
   return Number.isFinite(parsed) ? Math.min(max, Math.max(1, Math.floor(parsed))) : fallback;
 }
 
-function cookieMap(req) {
-  return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(value => {
-    const parts = value.trim().split('=');
-    return [decodeURIComponent(parts.shift()), decodeURIComponent(parts.join('='))];
-  }));
-}
-
 async function currentUser(req) {
-  const token = cookieMap(req).collegeox_session;
+  const token = sessionToken(req);
   if (!token) return null;
   return await db.get(
     `SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
@@ -59,41 +53,6 @@ function send(res, status, payload) {
     });
   }
   res.end(output);
-}
-
-function originAllowed(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try { return new URL(origin).host === req.headers.host; }
-  catch { return false; }
-}
-
-function readBody(req, maxBytes = 900000) {
-  return new Promise((resolve, reject) => {
-    let raw = '';
-    let finished = false;
-    const fail = error => {
-      if (finished) return;
-      finished = true;
-      reject(error);
-    };
-    req.on('data', chunk => {
-      if (finished) return;
-      raw += chunk;
-      if (Buffer.byteLength(raw) > maxBytes) {
-        raw = '';
-        fail(Object.assign(new Error('Request too large.'), { status: 413 }));
-      }
-    });
-    req.on('end', () => {
-      if (finished) return;
-      finished = true;
-      if (!raw) return resolve({});
-      try { resolve(JSON.parse(raw)); }
-      catch { reject(Object.assign(new Error('Invalid JSON.'), { status: 400 })); }
-    });
-    req.on('error', fail);
-  });
 }
 
 function httpError(status, message) {
@@ -150,7 +109,6 @@ module.exports = {
   clean,
   json,
   pageLimit,
-  cookieMap,
   currentUser,
   publicUser,
   send,

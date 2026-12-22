@@ -19,19 +19,22 @@ function writeEvent(res, type, payload) {
   }
 }
 
-function subscribe(userId, req, res) {
+function subscribe(userId, req, res, stillAuthorized) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
+    'Cache-Control': 'no-store, no-transform',
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no'
   });
   res.write(': connected\n\n');
   const set = bucket(userId);
   set.add(res);
-  const heartbeat = setInterval(() => {
+  const heartbeat = setInterval(async () => {
     if (res.destroyed || res.writableEnded) return;
-    try { res.write(': ping\n\n'); } catch {}
+    try {
+      if (stillAuthorized && !(await stillAuthorized())) return res.end();
+      if (!res.destroyed && !res.writableEnded) res.write(': ping\n\n');
+    } catch { res.end(); }
   }, 25000);
   const cleanup = () => {
     clearInterval(heartbeat);
@@ -41,6 +44,13 @@ function subscribe(userId, req, res) {
   req.once('close', cleanup);
   res.once('close', cleanup);
   return cleanup;
+}
+
+function disconnect(userId) {
+  const set = clients.get(userId);
+  if (!set) return;
+  clients.delete(userId);
+  for (const res of set) res.end();
 }
 
 function emit(type, payload = {}, targetUserIds = null) {
@@ -68,4 +78,4 @@ function isConnected(userId) {
   return !!clients.get(userId)?.size;
 }
 
-module.exports = { subscribe, emit, connectedUsers, isConnected };
+module.exports = { subscribe, disconnect, emit, connectedUsers, isConnected };

@@ -73,12 +73,14 @@ test('eligible notifications attempt Web Push without blocking the notification 
   await db.run(
     `INSERT INTO push_subscriptions (id,user_id,endpoint,p256dh,auth,created_at,updated_at)
      VALUES (?,?,?,?,?,?,?)`,
-    ['push_test', student.id, 'https://push.example.test/send', b64url(client.getPublicKey()), b64url(crypto.randomBytes(16)), new Date().toISOString(), new Date().toISOString()]
+    ['push_test', student.id, 'https://fcm.googleapis.com/fcm/send/test-only', b64url(client.getPublicKey()), b64url(crypto.randomBytes(16)), new Date().toISOString(), new Date().toISOString()]
   );
 
   const originalFetch = global.fetch;
   let attempts = 0;
-  global.fetch = async () => {
+  global.fetch = async (url, options) => {
+    assert.equal(url, 'https://fcm.googleapis.com/fcm/send/test-only');
+    assert.equal(options.redirect, 'error');
     attempts++;
     return { ok: true, status: 201 };
   };

@@ -1,5 +1,5 @@
 const http = require('node:http');
-const { send, assertSameOrigin, requireUser } = require('./common');
+const { send, assertSameOrigin, requireUser, currentUser } = require('./common');
 const eventHub = require('./event-hub');
 
 const previousCreateServer = http.createServer.bind(http);
@@ -36,7 +36,7 @@ registerRoute('GET', '/api/pr8/stream', async ({ req, res }) => {
   const { processDueReminders } = require('./reminders');
   await touchPresence(user.id, true);
   await processDueReminders(user.id);
-  eventHub.subscribe(user.id, req, res);
+  eventHub.subscribe(user.id, req, res, () => currentUser(req));
   return true;
 });
 

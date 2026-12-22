@@ -1,5 +1,6 @@
 const { db, now, id, clean, readBody, requireUser, httpError } = require('./common');
 const { visiblePost } = require('./social');
+const { isBlocked } = require('./safety');
 const { emit } = require('./event-hub');
 
 const ALLOWED_MIME = new Set(['image/webp', 'image/jpeg', 'image/png']);
@@ -74,9 +75,26 @@ function registerRoutes(registerRoute) {
   });
 
   registerRoute('GET', /^\/api\/media\/([^/]+)$/, async ({ req, res, match }) => {
-    await requireUser(req);
-    const row = await db.get('SELECT id,mime_type,data,size_bytes,width,height FROM media WHERE id=?', [decodeURIComponent(match[1])]);
+    const user = await requireUser(req);
+    const row = await db.get('SELECT id,owner_id,mime_type,data,size_bytes,width,height FROM media WHERE id=?', [decodeURIComponent(match[1])]);
     if (!row) throw httpError(404, 'Image not found.');
+    if (row.owner_id !== user.id) {
+      const posts = await db.all('SELECT post_id FROM post_media WHERE media_id=?', [row.id]);
+      let visible = false;
+      for (const post of posts) {
+        if (await visiblePost(post.post_id, user.id)) {
+          visible = true;
+          break;
+        }
+      }
+      if (!posts.length && !(await isBlocked(user.id, row.owner_id))) {
+        visible = !!await db.get(
+          'SELECT 1 FROM marketplace_listings WHERE media_id=? UNION ALL SELECT 1 FROM lost_found_entries WHERE media_id=? LIMIT 1',
+          [row.id, row.id]
+        );
+      }
+      if (!visible) throw httpError(404, 'Image not found.');
+    }
     res.json({ media: { id: row.id, mimeType: row.mime_type, src: row.data, sizeBytes: Number(row.size_bytes), width: row.width, height: row.height } });
     return true;
   });
